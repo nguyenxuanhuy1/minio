@@ -1,0 +1,17 @@
+{
+  "name": "storage-service",
+  "version": "1.0.0",
+  "description": "Lightweight Node.js + Express storage service microservice for MinIO presigned URLs",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.600.0",
+    "@aws-sdk/s3-request-presigner": "^3.600.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2"
+  }
+}
