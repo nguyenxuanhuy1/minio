@@ -1,6 +1,6 @@
 # Storage Service (Multiple Files Upload Integration)
 
-Microservice Node.js + Express cấp **presigned URL** để client upload và tải nhiều file trực tiếp lên **MinIO** (S3-compatible). Dịch vụ hỗ trợ xác thực qua **API Key** và cô lập dữ liệu theo từng đối tác (**multi-tenant**).
+Microservice Node.js + Express cấp **presigned URL** để client upload và tải nhiều file trực tiếp lên **MinIO** (S3-compatible). Dịch vụ hỗ trợ xác thực qua **API Key** và cô lập dữ liệu theo từng đối tác (**multi-tenant**), hỗ trợ 2 chế độ lưu trữ **Public** (công khai vĩnh viễn) và **Private** (bảo mật hết hạn).
 
 > **Ý tưởng cốt lõi:** Service **không trực tiếp nhận file**. Nó chỉ cấp "vé" (URL có chữ ký) để client tự upload thẳng lên MinIO → Tiết kiệm băng thông và tối ưu hiệu năng cho hệ thống.
 
@@ -53,161 +53,219 @@ Tất cả các API endpoint dưới tiền tố `/api` đều yêu cầu xác t
 
 ---
 
-## 3. Luồng Tích Hợp Upload Nhiều File (Batch Upload)
+## 3. Danh Sách Chi Tiết API Endpoints (Mô tả & Lệnh cURL)
 
-Để thực hiện upload một hoặc nhiều file cùng lúc, client thực hiện theo 3 bước sau:
+### 3.1. Health Check
+*   **Mô tả:** Kiểm tra trạng thái hoạt động của máy chủ (Uptime, thời gian hệ thống). Endpoint này là công khai, không yêu cầu Header xác thực.
+*   **API:** `GET /health`
+*   **Lệnh cURL:**
+    ```bash
+    curl -X GET http://localhost:8080/health
+    ```
+*   **Mẫu phản hồi (HTTP 200):**
+    ```json
+    {
+      "status": "OK",
+      "uptime": 35.42,
+      "timestamp": "2026-07-03T10:20:00.000Z"
+    }
+    ```
 
-```
-1. Xin danh sách URL ──► POST /api/v1/internal/presigned-urls ──► Nhận { fileId, uploadUrl }
-2. Client tự upload  ──► PUT <uploadUrl> (Đẩy trực tiếp lên MinIO)
-3. Xác nhận hoàn tất ──► POST /api/v1/internal/files/confirm     ──► DB chuyển trạng thái sang 'uploaded'
-```
+-------------------------------
 
-### Bước 3.1: Xin danh sách presigned URL
-Client gửi danh sách các file cần upload lên để lấy các URL có chữ ký tương ứng.
+### 3.2. Sinh Upload Presigned URL Đơn Lẻ
+*   **Mô tả:** Sinh link có chữ ký dạng `PUT` để client trực tiếp upload 1 tệp tin lên MinIO. Tự động kiểm tra và thêm tệp tin vào database ở trạng thái `pending`. Cho phép tùy chọn chế độ lưu trữ công khai vĩnh viễn (`isPublic=true`) hoặc riêng tư (`isPublic=false`).
+*   **API:** `GET /api/v1/internal/presigned-url`
+*   **Tham số truy vấn (Query Params):**
+    *   `fileName` (bắt buộc): Tên file gốc (ví dụ: `photo.png`).
+    *   `contentType` (tùy chọn): Định dạng file (nếu thiếu sẽ tự động nhận diện từ đuôi file).
+    *   `isPublic` (tùy chọn): Nhận giá trị `true` để lưu file công khai, nhận `false` hoặc bỏ trống để lưu riêng tư.
+*   **Lệnh cURL:**
+    ```bash
+    curl -X GET "http://localhost:8080/api/v1/internal/presigned-url?fileName=avatar.png&isPublic=true" \
+      -H "X-API-Key: huy_xuan_nguyen_2026_secret_token_@@"
+    ```
+*   **Mẫu phản hồi (HTTP 200):**
+    ```json
+    {
+      "fileId": 12,
+      "uploadUrl": "https://api-minio.mapvn.online/vinh/public/tenants/default-partner/uuid.png?X-Amz-Signature=...",
+      "fileNameOnStorage": "public/tenants/default-partner/uuid.png",
+      "tenant": "default-partner",
+      "contentType": "image/png",
+      "isPublic": true
+    }
+    ```
 
+-------------------------------
+
+### 3.3. Sinh Upload Presigned URL Hàng Loạt (Batch Upload)
+*   **Mô tả:** Sinh đồng thời danh sách link upload cho nhiều tệp tin (tối đa 50 tệp tin mỗi lần gọi). Mỗi tệp tin trong danh sách có thể có thuộc tính `isPublic` độc lập.
 *   **API:** `POST /api/v1/internal/presigned-urls`
 *   **Headers:**
     ```http
-    X-API-Key: your-strong-secret-key
+    X-API-Key: huy_xuan_nguyen_2026_secret_token_@@
     Content-Type: application/json
     ```
-*   **Body (Tối đa 50 file/lần):**
-    ```json
-    {
-      "files": [
-        { "fileName": "image1.png" },
-        { "fileName": "document.pdf", "contentType": "application/pdf" }
-      ]
-    }
+*   **Lệnh cURL:**
+    ```bash
+    curl -X POST http://localhost:8080/api/v1/internal/presigned-urls \
+      -H "X-API-Key: huy_xuan_nguyen_2026_secret_token_@@" \
+      -H "Content-Type: application/json" \
+      -d '{"files": [{"fileName": "avatar.png", "isPublic": true}, {"fileName": "contract.pdf", "isPublic": false}]}'
     ```
-*   **Response (HTTP 200):**
+*   **Mẫu phản hồi (HTTP 200):**
     ```json
     {
       "count": 2,
       "files": [
         {
-          "fileId": 10,
-          "uploadUrl": "https://minio-host/bucket/tenants/partner-slug/uuid1.png?X-Amz-Signature=...",
-          "fileNameOnStorage": "tenants/partner-slug/uuid1.png",
-          "tenant": "partner-slug",
-          "contentType": "image/png"
+          "fileId": 14,
+          "uploadUrl": "https://api-minio.mapvn.online/vinh/public/tenants/default-partner/uuid1.png?...",
+          "fileNameOnStorage": "public/tenants/default-partner/uuid1.png",
+          "tenant": "default-partner",
+          "contentType": "image/png",
+          "isPublic": true
         },
         {
-          "fileId": 11,
-          "uploadUrl": "https://minio-host/bucket/tenants/partner-slug/uuid2.pdf?X-Amz-Signature=...",
-          "fileNameOnStorage": "tenants/partner-slug/uuid2.pdf",
-          "tenant": "partner-slug",
-          "contentType": "application/pdf"
+          "fileId": 15,
+          "uploadUrl": "https://api-minio.mapvn.online/vinh/tenants/default-partner/uuid2.pdf?...",
+          "fileNameOnStorage": "tenants/default-partner/uuid2.pdf",
+          "tenant": "default-partner",
+          "contentType": "application/pdf",
+          "isPublic": false
         }
       ]
     }
     ```
-    *(Lưu lại danh sách `fileId` để phục vụ bước xác nhận ở mục 3.3)*
 
----
+-------------------------------
 
-### Bước 3.2: Client upload trực tiếp lên MinIO
-Duyệt qua danh sách `files` nhận được ở Bước 3.1, thực hiện gửi request `PUT` cho từng file tới `uploadUrl` tương ứng.
+### 3.4. Xác Nhận Upload Thành Công Đơn Lẻ
+*   **Mô tả:** Xác minh tệp tin đơn lẻ đã được đẩy lên bộ lưu trữ MinIO thành công (sử dụng HeadObject). Tiến hành cập nhật dung lượng tệp tin thực tế và chuyển trạng thái dữ liệu trong DB sang `'uploaded'`.
+*   **API:** `POST /api/v1/internal/files/:id/confirm`
+*   **Lệnh cURL:**
+    ```bash
+    curl -X POST http://localhost:8080/api/v1/internal/files/12/confirm \
+      -H "X-API-Key: huy_xuan_nguyen_2026_secret_token_@@"
+    ```
+*   **Mẫu phản hồi (HTTP 200):**
+    ```json
+    {
+      "file": {
+        "id": 12,
+        "tenant_slug": "default-partner",
+        "storage_key": "public/tenants/default-partner/uuid.png",
+        "original_name": "avatar.png",
+        "content_type": "image/png",
+        "size_bytes": 15362,
+        "is_public": true,
+        "status": "uploaded",
+        "created_at": "2026-07-03T10:00:00.000Z",
+        "uploaded_at": "2026-07-03T10:01:00.000Z"
+      }
+    }
+    ```
 
-*   **Method:** `PUT`
-*   **URL:** `<uploadUrl>` (Lấy từ kết quả Bước 3.1)
-*   **Headers:**
-    *   `Content-Type`: Phải trùng khớp chính xác với `contentType` nhận được từ Bước 3.1.
-*   **Body:** File nhị phân (Binary data).
-*   **Response:** HTTP `200` nếu upload thành công.
+-------------------------------
 
----
-
-### Bước 3.3: Xác nhận danh sách file đã upload
-Sau khi client đã hoàn tất upload tất cả các file lên MinIO bằng phương thức `PUT`, hãy gọi API này để báo với server xác nhận và cập nhật dung lượng thực tế của file vào DB.
-
+### 3.5. Xác Nhận Upload Thành Công Hàng Loạt (Batch Confirm)
+*   **Mô tả:** Xác nhận đồng thời một danh sách mã tệp tin (`fileIds`) đã tải lên hoàn tất. Trả về danh sách các tệp tin xác nhận thành công và các tệp tin thất bại kèm theo lý do cụ thể (ví dụ: file chưa được đẩy lên MinIO).
 *   **API:** `POST /api/v1/internal/files/confirm`
 *   **Headers:**
     ```http
-    X-API-Key: your-strong-secret-key
+    X-API-Key: huy_xuan_nguyen_2026_secret_token_@@
     Content-Type: application/json
     ```
-*   **Body:**
-    ```json
-    {
-      "fileIds": [10, 11]
-    }
+*   **Lệnh cURL:**
+    ```bash
+    curl -X POST http://localhost:8080/api/v1/internal/files/confirm \
+      -H "X-API-Key: huy_xuan_nguyen_2026_secret_token_@@" \
+      -H "Content-Type: application/json" \
+      -d '{"fileIds": [14, 15]}'
     ```
-*   **Response (HTTP 200):**
+*   **Mẫu phản hồi (HTTP 200):**
     ```json
     {
-      "confirmed": [10, 11],
+      "confirmed": [14, 15],
       "failed": []
     }
     ```
-    *Nếu có file chưa upload thành công lên MinIO, ID của file đó sẽ nằm trong danh sách `failed` kèm theo lý do:*
-    ```json
-    {
-      "confirmed": [10],
-      "failed": [
-        { "id": 11, "reason": "not_on_storage" }
-      ]
-    }
-    ```
 
----
+-------------------------------
 
-## 4. Các API Truy Xuất & Quản Lý File
-
-### 4.1. Lấy link tải / xem file
-Sinh ra link download ngắn hạn (mặc định hết hạn sau 300 giây) để client truy cập trực tiếp file từ MinIO.
-
+### 3.6. Lấy Đường Dẫn Tải / Xem Tệp Tin (Download / View URL)
+*   **Mô tả:** Sinh liên kết để xem hoặc tải tệp tin. 
+    *   **Đối với file Public:** Trả về đường dẫn trực tiếp cố định vĩnh viễn (không bao giờ hết hạn).
+    *   **Đối với file Private (hoặc khi truyền `?download=true`):** Trả về link có chữ ký tạm thời hết hạn sau 300 giây (5 phút).
 *   **API:** `GET /api/v1/internal/files/:id/download-url`
-*   **Headers:** `X-API-Key: your-strong-secret-key`
-*   **Query Parameters:**
-    *   `download` (tùy chọn): Truyền `true` để ép trình duyệt tải file về. Mặc định file ảnh sẽ xem trực tiếp (inline), các file khác tải về.
-*   **Response (HTTP 200):**
+*   **Tham số truy vấn (Query Params):**
+    *   `download` (tùy chọn): Nhận giá trị `true` để bắt buộc trình duyệt hiển thị hộp thoại tải về (`attachment`).
+*   **Lệnh cURL:**
+    ```bash
+    curl -X GET "http://localhost:8080/api/v1/internal/files/12/download-url" \
+      -H "X-API-Key: huy_xuan_nguyen_2026_secret_token_@@"
+    ```
+*   **Mẫu phản hồi (HTTP 200) - Tệp tin Public:**
     ```json
     {
-      "downloadUrl": "https://minio-host/bucket/tenants/partner-slug/uuid1.png?X-Amz-Signature=...",
-      "expiresIn": 300,
+      "downloadUrl": "https://api-minio.mapvn.online/vinh/public/tenants/default-partner/uuid.png",
+      "expiresIn": null,
       "disposition": "inline"
     }
     ```
-
-### 4.2. Liệt kê danh sách file đã upload
-Lấy danh sách các file thuộc quyền quản lý của Partner (hỗ trợ phân trang).
-
-*   **API:** `GET /api/v1/internal/files`
-*   **Headers:** `X-API-Key: your-strong-secret-key`
-*   **Query Parameters:**
-    *   `limit` (mặc định: 20): Số lượng bản ghi cần lấy (từ 1 đến 100).
-    *   `offset` (mặc định: 0): Số lượng bản ghi bỏ qua.
-*   **Response (HTTP 200):**
+*   **Mẫu phản hồi (HTTP 200) - Tệp tin Private (hoặc khi truyền `?download=true`):**
     ```json
     {
-      "count": 2,
-      "limit": 20,
+      "downloadUrl": "https://api-minio.mapvn.online/vinh/tenants/default-partner/uuid.pdf?X-Amz-Signature=...",
+      "expiresIn": 300,
+      "disposition": "attachment"
+    }
+    ```
+
+-------------------------------
+
+### 3.7. Liệt Kê Danh Sách Tệp Tin
+*   **Mô tả:** Lấy danh sách toàn bộ các file đã upload thuộc quyền sở hữu của đối tác (hỗ trợ phân trang & sắp xếp mới nhất lên đầu).
+*   **API:** `GET /api/v1/internal/files`
+*   **Tham số truy vấn (Query Params):**
+    *   `limit` (tùy chọn, mặc định 20): Số lượng bản ghi giới hạn trên mỗi trang (tối đa 100).
+    *   `offset` (tùy chọn, mặc định 0): Số lượng bản ghi bỏ qua để thực hiện phân trang.
+*   **Lệnh cURL:**
+    ```bash
+    curl -X GET "http://localhost:8080/api/v1/internal/files?limit=10&offset=0" \
+      -H "X-API-Key: huy_xuan_nguyen_2026_secret_token_@@"
+    ```
+*   **Mẫu phản hồi (HTTP 200):**
+    ```json
+    {
+      "count": 1,
+      "limit": 10,
       "offset": 0,
       "files": [
         {
-          "id": 11,
-          "tenant_slug": "partner-slug",
-          "storage_key": "tenants/partner-slug/uuid2.pdf",
-          "original_name": "document.pdf",
-          "content_type": "application/pdf",
-          "size_bytes": 1048576,
+          "id": 12,
+          "tenant_slug": "default-partner",
+          "storage_key": "public/tenants/default-partner/uuid.png",
+          "original_name": "avatar.png",
+          "content_type": "image/png",
+          "size_bytes": 15362,
+          "is_public": true,
           "status": "uploaded",
-          "created_at": "2026-07-01T08:00:00.000Z",
-          "uploaded_at": "2026-07-01T08:02:00.000Z"
+          "created_at": "2026-07-03T10:00:00.000Z",
+          "uploaded_at": "2026-07-03T10:01:00.000Z"
         }
       ]
     }
     ```
 
----
+-------------------------------
 
-## 5. Ví Dụ Tích Hợp Client (JavaScript)
+## 4. Ví Dụ Tích Hợp Client (JavaScript)
 
 ```javascript
 const BASE_URL = 'http://localhost:8080';
-const API_KEY = 'your-strong-secret-key';
+const API_KEY = 'huy_xuan_nguyen_2026_secret_token_@@';
 
 const jsonHeaders = {
   'X-API-Key': API_KEY,
@@ -217,12 +275,13 @@ const jsonHeaders = {
 /**
  * Hàm upload nhiều file đồng thời
  * @param {File[]} files - Danh sách các đối tượng File từ input client
+ * @param {boolean} isPublic - Cấu hình chế độ lưu trữ công khai/riêng tư
  */
-async function uploadMultipleFiles(files) {
+async function uploadMultipleFiles(files, isPublic = false) {
   try {
     // Bước 1: Xin danh sách presigned URL từ server
     const payload = {
-      files: files.map(file => ({ fileName: file.name }))
+      files: files.map(file => ({ fileName: file.name, isPublic }))
     };
     
     const requestUrlsResponse = await fetch(`${BASE_URL}/api/v1/internal/presigned-urls`, {
@@ -245,7 +304,7 @@ async function uploadMultipleFiles(files) {
       });
     }));
 
-    // Bước 3: Gửi xác nhận hoàn tất upload lên server của bạn
+    // Bước 3: Gửi xác nhận hoàn tất upload lên server
     const fileIds = slots.map(slot => slot.fileId);
     
     const confirmResponse = await fetch(`${BASE_URL}/api/v1/internal/files/confirm`, {
@@ -271,7 +330,7 @@ async function uploadMultipleFiles(files) {
 
 ---
 
-## 6. Bảng Mã Lỗi Trả Về
+## 5. Bảng Mã Lỗi Trả Về
 
 | Mã HTTP | Ý nghĩa lỗi |
 |:---:|---|

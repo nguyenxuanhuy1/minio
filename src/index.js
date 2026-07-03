@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { PutObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 
-import { s3Client, BUCKET_NAME } from './config/s3.js';
+import { s3Client, BUCKET_NAME, ensureBucketPolicy } from './config/s3.js';
 import { apiKeyAuth } from './middleware/auth.js';
 import { initDb, query } from './config/db.js';
 
@@ -63,14 +63,18 @@ const MAX_BATCH = 50;
  * record scoped to the tenant. Returns the client-facing slot object.
  * Assumes fileName has already been validated as a non-empty string.
  */
-async function createUploadSlot(partner, fileName, customContentType) {
+async function createUploadSlot(partner, fileName, customContentType, isPublic = false) {
   const tenantSlug = partner.slug || `partner-${partner.id}`;
 
   // Sanitize the extension (only keep a clean .ext, else drop it)
   const rawExt = path.extname(fileName).toLowerCase();
   const ext = /^\.[a-z0-9]+$/.test(rawExt) ? rawExt : '';
   const objectName = `${crypto.randomUUID()}${ext}`;
-  const fileNameOnStorage = `tenants/${tenantSlug}/${objectName}`;
+
+  // Public files go under public/ prefix, private files go under tenants/
+  const fileNameOnStorage = isPublic
+    ? `public/tenants/${tenantSlug}/${objectName}`
+    : `tenants/${tenantSlug}/${objectName}`;
 
   const contentType = (customContentType && typeof customContentType === 'string' && customContentType.trim() !== '')
     ? customContentType
@@ -84,10 +88,10 @@ async function createUploadSlot(partner, fileName, customContentType) {
   const uploadUrl = await getSignedUrl(s3Client, command, { expiresIn: 300 });
 
   const insert = await query(
-    `INSERT INTO files (partner_id, tenant_slug, storage_key, original_name, content_type, status)
-     VALUES ($1, $2, $3, $4, $5, 'pending')
+    `INSERT INTO files (partner_id, tenant_slug, storage_key, original_name, content_type, is_public, status)
+     VALUES ($1, $2, $3, $4, $5, $6, 'pending')
      RETURNING id;`,
-    [partner.id, tenantSlug, fileNameOnStorage, fileName, contentType]
+    [partner.id, tenantSlug, fileNameOnStorage, fileName, contentType, isPublic]
   );
 
   return {
@@ -96,6 +100,7 @@ async function createUploadSlot(partner, fileName, customContentType) {
     fileNameOnStorage,
     tenant: tenantSlug,
     contentType,
+    isPublic,
   };
 }
 
@@ -133,7 +138,7 @@ async function confirmUpload(partnerId, fileId) {
     `UPDATE files
      SET status = 'uploaded', size_bytes = $1, uploaded_at = CURRENT_TIMESTAMP
      WHERE id = $2 AND partner_id = $3
-     RETURNING id, tenant_slug, storage_key, original_name, content_type, size_bytes, status, created_at, uploaded_at;`,
+     RETURNING id, tenant_slug, storage_key, original_name, content_type, size_bytes, is_public, status, created_at, uploaded_at;`,
     [sizeBytes, fileId, partnerId]
   );
 
@@ -150,7 +155,7 @@ async function confirmUpload(partnerId, fileId) {
  */
 app.get('/api/v1/internal/presigned-url', async (req, res) => {
   try {
-    const { fileName, contentType: customContentType } = req.query;
+    const { fileName, contentType: customContentType, isPublic } = req.query;
 
     // Validate parameter presence
     if (!fileName || typeof fileName !== 'string' || fileName.trim() === '') {
@@ -167,7 +172,8 @@ app.get('/api/v1/internal/presigned-url', async (req, res) => {
       });
     }
 
-    const slot = await createUploadSlot(req.partner, fileName, customContentType);
+    const isPublicBool = isPublic === 'true';
+    const slot = await createUploadSlot(req.partner, fileName, customContentType, isPublicBool);
     return res.status(200).json(slot);
   } catch (error) {
     console.error('Error generating presigned URL:', error);
@@ -221,7 +227,7 @@ app.get('/api/v1/internal/files', async (req, res) => {
     const offset = Math.max(Number.parseInt(req.query.offset, 10) || 0, 0);
 
     const result = await query(
-      `SELECT id, tenant_slug, storage_key, original_name, content_type, size_bytes, status, created_at, uploaded_at
+      `SELECT id, tenant_slug, storage_key, original_name, content_type, size_bytes, is_public, status, created_at, uploaded_at
        FROM files
        WHERE partner_id = $1
        ORDER BY created_at DESC
@@ -250,19 +256,28 @@ app.get('/api/v1/internal/files/:id/download-url', async (req, res) => {
     }
 
     const found = await query(
-      'SELECT storage_key, original_name, content_type FROM files WHERE id = $1 AND partner_id = $2;',
+      'SELECT storage_key, original_name, content_type, is_public FROM files WHERE id = $1 AND partner_id = $2;',
       [fileId, req.partner.id]
     );
     if (found.rowCount === 0) {
       return res.status(404).json({ error: 'Not Found', message: 'File not found.' });
     }
 
-    const { storage_key, original_name, content_type } = found.rows[0];
+    const { storage_key, original_name, content_type, is_public } = found.rows[0];
+
+    const forceDownload = req.query.download === 'true';
+
+    // If file is public and download is not explicitly forced, return direct permanent URL
+    if (is_public && !forceDownload) {
+      const rawEndpoint = process.env.MINIO_ENDPOINT || '';
+      const endpoint = rawEndpoint.endsWith('/') ? rawEndpoint.slice(0, -1) : rawEndpoint;
+      const downloadUrl = `${endpoint}/${BUCKET_NAME}/${storage_key}`;
+      return res.status(200).json({ downloadUrl, expiresIn: null, disposition: 'inline' });
+    }
 
     // Images are safe to view inline (renders in the browser / <img> tag).
     // Everything else is forced to download to avoid inline HTML/SVG XSS.
     // ?download=true always forces a download regardless of type.
-    const forceDownload = req.query.download === 'true';
     const isImage = typeof content_type === 'string' && content_type.startsWith('image/');
     const safeName = original_name.replace(/"/g, '');
     const disposition = (isImage && !forceDownload)
@@ -323,7 +338,8 @@ app.post('/api/v1/internal/presigned-urls', async (req, res) => {
 
     const slots = [];
     for (const f of files) {
-      slots.push(await createUploadSlot(req.partner, f.fileName, f.contentType));
+      const isPublicBool = f.isPublic === true || f.isPublic === 'true';
+      slots.push(await createUploadSlot(req.partner, f.fileName, f.contentType, isPublicBool));
     }
 
     return res.status(200).json({ count: slots.length, files: slots });
@@ -395,7 +411,10 @@ app.use((err, req, res, next) => {
 
 // Initialize database and start server
 initDb()
-  .then(() => {
+  .then(async () => {
+    // Ensure bucket policy for public folder is set
+    await ensureBucketPolicy();
+
     app.listen(PORT, () => {
       console.log(`[Storage Service] running on port ${PORT}`);
       console.log(`[Storage Service] Target Bucket: ${BUCKET_NAME}`);

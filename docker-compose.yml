@@ -1,0 +1,65 @@
+version: '3.8'
+
+services:
+  # 1. Cơ sở dữ liệu PostgreSQL
+  postgres:
+    image: postgres:15-alpine
+    container_name: postgres-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: thanghuy1
+      POSTGRES_DB: minio
+    ports:
+      - "5432:5432" # Ánh xạ ra ngoài để bạn có thể kết nối bằng tool (DBeaver, pgAdmin) từ máy tính cá nhân
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: always
+
+  # 2. MinIO Storage
+  minio:
+    image: quay.io/minio/minio:latest
+    container_name: minio-server
+    restart: "on-failure:2"
+    ports:
+      - "9000:9000" # Port dành cho API (Backend/Frontend kết nối)
+      - "9001:9001" # Port dành cho Console Giao diện quản trị
+    volumes:
+      - ~/minio/data:/data
+      - ~/minio/config:/root/.minio
+    environment:
+      MINIO_BROWSER_LOGIN_ANIMATION: "off"
+      MINIO_ROOT_USER: anhlakenamquyensinhquyensat       # Tài khoản Root
+      MINIO_ROOT_PASSWORD: thangnayhomnayphaichetoluc14h@@pp # Mật khẩu Root
+      MINIO_SERVER_URL: "https://api-minio.mapvn.online"
+      MINIO_BROWSER_REDIRECT_URL: "https://mapvn.online"
+      MINIO_PROXIED: "on"
+      MINIO_API_CORS_ALLOW_ORIGIN: "*" # Thêm CORS cho client tải file lên trực tiếp
+    command: server /data --address ":9000" --console-address ":9001"
+
+  # 3. Node.js Storage Service
+  storage-service:
+    build: .
+    container_name: storage-service
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      # Phải trỏ endpoint công khai để link sinh ra chứa domain https://api-minio.mapvn.online
+      - MINIO_ENDPOINT=https://api-minio.mapvn.online
+      - MINIO_ACCESS_KEY=anhlakenamquyensinhquyensat
+      - MINIO_SECRET_KEY=thangnayhomnayphaichetoluc14h@@pp
+      - MINIO_BUCKET_NAME=vinh
+      # Kết nối trực tiếp đến service 'postgres' nội bộ của Docker Network
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_USER=postgres
+      - DB_PASSWORD=thanghuy1
+      - DB_NAME=minio
+      - SERVER_SECRET_KEY=huy_xuan_nguyen_2026_secret_token_@@
+    depends_on:
+      - minio
+      - postgres
+    restart: always
+
+volumes:
+  postgres_data:

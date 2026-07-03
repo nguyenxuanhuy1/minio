@@ -1,4 +1,4 @@
-import { S3Client } from '@aws-sdk/client-s3';
+import { S3Client, PutBucketPolicyCommand } from '@aws-sdk/client-s3';
 import dotenv from 'dotenv';
 
 dotenv.config();
@@ -24,3 +24,32 @@ export const s3Client = new S3Client({
 });
 
 export const BUCKET_NAME = bucketName;
+
+export const ensureBucketPolicy = async () => {
+  if (!bucketName) return;
+  const policy = {
+    Version: '2012-10-17',
+    Statement: [
+      {
+        Sid: 'PublicRead',
+        Effect: 'Allow',
+        Principal: '*',
+        Action: ['s3:GetObject'],
+        Resource: [`arn:aws:s3:::${bucketName}/public/*`],
+      },
+    ],
+  };
+
+  try {
+    await s3Client.send(
+      new PutBucketPolicyCommand({
+        Bucket: bucketName,
+        Policy: JSON.stringify(policy),
+      })
+    );
+    console.log(`[S3] Public read policy applied to "public/*" prefix in bucket: ${bucketName}`);
+  } catch (error) {
+    console.error('[S3] Error configuring bucket policy:', error);
+  }
+};
+

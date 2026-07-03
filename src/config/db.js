@@ -72,10 +72,15 @@ export const initDb = async () => {
         content_type VARCHAR(255),
         size_bytes BIGINT,
         status VARCHAR(20) NOT NULL DEFAULT 'pending',
+        is_public BOOLEAN DEFAULT FALSE,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         uploaded_at TIMESTAMP
       );
     `);
+
+    // 3b. Migrate existing databases: add the is_public column if missing
+    await pool.query('ALTER TABLE files ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT FALSE;');
+
     await pool.query(
       'CREATE INDEX IF NOT EXISTS idx_files_partner ON files(partner_id);'
     );
